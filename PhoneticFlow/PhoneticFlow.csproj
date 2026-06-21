@@ -1,0 +1,46 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>PhoneticFlow</RootNamespace>
+    <AssemblyName>PhoneticFlow</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- NuGet package metadata -->
+    <IsPackable>true</IsPackable>
+    <PackageId>PhoneticFlow</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>PhoneticFlow contributors</Authors>
+    <Description>A dependency-free phonetic English respelling engine for .NET, ported from the Lytspel project. Converts traditional English spelling into Lytspel's simplified, phonetic spelling system.</Description>
+    <PackageTags>phonetics;spelling;english;text-processing;respelling;lytspel</PackageTags>
+    <PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/your-org/PhoneticFlow</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/your-org/PhoneticFlow</RepositoryUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The dictionary is embedded directly in the assembly so the package is self-contained -->
+    <EmbeddedResource Include="data\phoneticflow-dict.csv" LogicalName="PhoneticFlow.Data.phoneticflow-dict.csv" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      Local copies (kept in sync with ../LICENSE.txt and ../README.md) so that `dotnet pack`
+      doesn't depend on resolving a relative path outside the project directory, which has
+      been observed to fail with NU5019 on some SDK versions/OSes.
+    -->
+    <None Include="../LICENSE.txt" Pack="true" PackagePath="LICENSE.txt" Visible="false" />
+    <None Include="../README.md" Pack="true" PackagePath="README.md" Visible="false" />
+  </ItemGroup>
+
+</Project>

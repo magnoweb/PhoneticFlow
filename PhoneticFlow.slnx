@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/Samples/">
+    <Project Path="PhoneticFlow.Sample/PhoneticFlow.Sample.csproj" Id="859f2de3-11aa-4fdb-9a93-11ed970fcc51" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path=".gitignore" />
+    <File Path="LICENSE.txt" />
+    <File Path="README.md" />
+  </Folder>
+  <Project Path="PhoneticFlow.Tests/PhoneticFlow.Tests.csproj" Id="9b216e90-19fb-4495-a1a0-ed8d01d2977e" />
+  <Project Path="PhoneticFlow/PhoneticFlow.csproj" Id="e9af5e63-a5ab-4442-9f50-1a17c768b112">
+    <BuildType Project="Release" />
+  </Project>
+</Solution>
