@@ -12,7 +12,7 @@ internal static class PhoneticText
     /// Non-ASCII letters which we know how to convert to ASCII (lower-case only).
     /// </summary>
     public const string HandledNonAsciiLetters = "áàăâǎåäãąāảæćĉčċçďđéèĕêěëẽęēẻǵğĝǧġḡĥȟḧħíìĭîǐïĩįīĵǰḱǩĺľłḹḿńǹňñ" +
-        "óòŏôǒöõøǫōỏœṕŕřśŝšşßťẗúùŭûǔůüũųūủṽẃẁẘẅẍýỳŷẙÿỹȳỷźẑž";
+                                                 "óòŏôǒöõøǫōỏœṕŕřśŝšşßťẗúùŭûǔůüũųūủṽẃẁẘẅẍýỳŷẙÿỹȳỷźẑž";
 
     /// <summary>Character class fragment matching a lower-case (or, with IgnoreCase, any-case) letter.</summary>
     public const string LowercaseLetterPattern = "[a-z" + HandledNonAsciiLetters + "]";

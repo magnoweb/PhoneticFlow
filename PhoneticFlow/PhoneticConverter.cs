@@ -1,13 +1,21 @@
 ﻿using System.Text;
 using System.Text.RegularExpressions;
+using PhoneticFlow.Engines;
 
 namespace PhoneticFlow;
 
 /// <summary>
-/// Converts plain text from traditional English spelling to Lytspel. Ported from
-/// Lytspel's <c>conv.py</c> (the NLP/POS-tagging path, which required spaCy, is not
-/// included — see <see cref="PhoneticDictionary"/> for how part-of-speech-ambiguous
-/// words are resolved instead).
+/// Converts plain text to its phonetic representation using the configured engine.
+///
+/// For <see cref="Language.English"/>, the engine is dictionary-based (Lytspel).
+/// For other languages, the engine applies rule-based grapheme-to-phoneme conversion.
+///
+/// Use <see cref="PhoneticEngineFactory.Create"/> to build an engine for a specific
+/// language, then pass it to the constructor:
+/// <code>
+/// var converter = new PhoneticConverter(PhoneticEngineFactory.Create(Language.Spanish));
+/// string result = converter.Convert("Hola mundo.");
+/// </code>
 ///
 /// Instances are stateful (they track whether the next token starts a new sentence) and
 /// are therefore not thread-safe. Create one <see cref="PhoneticConverter"/> per thread,
@@ -15,87 +23,71 @@ namespace PhoneticFlow;
 /// </summary>
 public sealed class PhoneticConverter
 {
-    // Matches a word or non-word token.
     private static readonly Regex TokenRegex = new(
-        "(" + PhoneticText.LowercaseLetterPattern + "(?:['’]?" + PhoneticText.LowercaseLetterPattern + ")*)",
+        "(" + PhoneticText.LowercaseLetterPattern + "(?:['\u2019]?" + PhoneticText.LowercaseLetterPattern + ")*)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    // Matches an arbitrary word at the start of a token (allowing non-ASCII and contractions).
     private static readonly Regex WordStartRegex = new(
-        "^['’]?" + PhoneticText.LowercaseLetterPattern,
+        "^['\u2019]?" + PhoneticText.LowercaseLetterPattern,
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    // Matches punctuation allowed in a URL or email address.
     private static readonly Regex UrlPunctuationRegex = new(
-        @"^[-1-9$_.+!*'(),;/?:@=&<>[\]#%^{|}~]+$",
+        @"^[-1-9$_.+!*'(),;/?:@=&<>\[\]#%^{|}~]+$",
         RegexOptions.Compiled);
 
-    // Heuristic used to detect the end of a sentence.
     private static readonly Regex EndsSentenceHeuristicRegex = new(
-        "([.?!](\\s*[\"'“‘”’])?|:\\s*[\"'“‘]|>(\\s*[\"'“‘])?)\\s*$",
+        @"([.?!](\s*[""\u2019\u2018'])?|:\s*[""\u2018']|>(\s*[""\u2018'])?)\s*$",
         RegexOptions.Compiled);
 
-    private readonly PhoneticDictionary _dictionary;
+    private readonly IPhoneticEngine _engine;
     private readonly Dictionary<string, int>? _unknownWordCounts;
     private bool _atSentStart = true;
 
-    /// <summary>Creates a new converter.</summary>
-    /// <param name="dictionary">
-    /// The dictionary to use. If omitted, the lazily-initialized <see cref="PhoneticDictionary.Shared"/>
-    /// instance is used (recommended, to avoid reloading the dictionary repeatedly).
-    /// </param>
-    /// <param name="trackUnknownWords">
-    /// Whether to keep a running count of words that had no dictionary entry. See <see cref="UnknownWordCounts"/>.
-    /// </param>
-    public PhoneticConverter(PhoneticDictionary? dictionary = null, bool trackUnknownWords = false)
+    /// <summary>Creates a converter backed by the specified engine.</summary>
+    public PhoneticConverter(IPhoneticEngine engine, bool trackUnknownWords = false)
     {
-        _dictionary = dictionary ?? PhoneticDictionary.Shared;
-        _unknownWordCounts = trackUnknownWords ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
+        _engine = engine;
+        _unknownWordCounts = trackUnknownWords
+            ? new Dictionary<string, int>(StringComparer.Ordinal)
+            : null;
     }
 
     /// <summary>
-    /// Running counts of words that had no dictionary entry, if <c>trackUnknownWords</c>
-    /// was set to <c>true</c> in the constructor; otherwise <c>null</c>.
+    /// Creates an English converter (backward-compatible constructor).
+    /// Equivalent to <c>new PhoneticConverter(PhoneticEngineFactory.Create(Language.English))</c>.
+    /// </summary>
+    public PhoneticConverter(PhoneticDictionary? dictionary = null, bool trackUnknownWords = false)
+        : this(new EnglishEngine(dictionary), trackUnknownWords)
+    {
+    }
+
+    /// <summary>The language this converter is configured for.</summary>
+    public Language Language => _engine.Language;
+
+    /// <summary>
+    /// Running counts of words with no engine output, when <c>trackUnknownWords</c>
+    /// was set to <c>true</c>; otherwise <c>null</c>.
     /// </summary>
     public IReadOnlyDictionary<string, int>? UnknownWordCounts => _unknownWordCounts;
 
     /// <summary>Converts a block of text. Equivalent to <see cref="ConvertParagraph"/> with default options.</summary>
     public string Convert(string text) => ConvertParagraph(text);
 
-    /// <summary>
-    /// Resets sentence-boundary tracking, as if the next call to <see cref="ConvertParagraph"/>
-    /// were the very first. Useful when reusing a converter instance across unrelated documents.
-    /// </summary>
+    /// <summary>Resets sentence-boundary tracking.</summary>
     public void Reset() => _atSentStart = true;
 
-    /// <summary>
-    /// Converts a paragraph of plain text.
-    /// </summary>
-    /// <param name="text">The text to convert.</param>
-    /// <param name="testIfForeign">
-    /// If true and a majority of the words in the paragraph are unknown, the paragraph is
-    /// assumed to be written in a foreign language and is returned unchanged.
-    /// </param>
-    /// <param name="startsSentence">
-    /// Whether this text fragment is likely to start a new sentence. If true, internal
-    /// sentence-boundary tracking is reset accordingly before conversion.
-    /// </param>
+    /// <summary>Converts a paragraph of plain text to its phonetic form.</summary>
     public string ConvertParagraph(string text, bool testIfForeign = true, bool startsSentence = true)
     {
         if (string.IsNullOrEmpty(text))
         {
-            if (startsSentence)
-            {
-                _atSentStart = true;
-            }
-
+            if (startsSentence) _atSentStart = true;
             return text ?? string.Empty;
         }
 
-        if (startsSentence)
-        {
-            _atSentStart = true;
-        }
+        if (startsSentence) _atSentStart = true;
+
+        bool isRuleBased = _engine is not EnglishEngine;
 
         List<(TokenType Type, string Text)> typedTokens = TypedTokenize(text);
         var outTokens = new List<string>(typedTokens.Count);
@@ -111,7 +103,7 @@ public sealed class PhoneticConverter
         {
             if (tokType == TokenType.Word)
             {
-                string? conv = _dictionary.Lookup(token, _atSentStart);
+                string? conv = _engine.ConvertWord(token, _atSentStart);
 
                 if (conv is not null)
                 {
@@ -127,9 +119,7 @@ public sealed class PhoneticConverter
                     {
                         (string actualWord, _) = PhoneticDictionary.StripGenericContraction(token);
                         if (actualWord.Length > 1)
-                        {
                             localUnknown[actualWord] = localUnknown.GetValueOrDefault(actualWord) + 1;
-                        }
                     }
                 }
 
@@ -137,19 +127,16 @@ public sealed class PhoneticConverter
             }
             else
             {
-                if (token == "-" && lastType == TokenType.Word)
+                if (token == "-" && lastType == TokenType.Word && !isRuleBased)
                 {
-                    // Check if this forms a hyphenated prefix with the preceding token, e.g. "re-".
-                    string? conv = _dictionary.Lookup(lastTok + token, _atSentStart);
+                    string? conv = _engine.ConvertWord(lastTok + token, _atSentStart);
 
                     if (conv is not null)
                     {
                         outTokens[^1] = conv;
 
                         if (localUnknown is not null && localUnknown.ContainsKey(lastTok))
-                        {
                             localUnknown[lastTok]--;
-                        }
                     }
                     else
                     {
@@ -167,149 +154,100 @@ public sealed class PhoneticConverter
             lastTok = token;
         }
 
-        if (!testIfForeign || unknownWords <= knownWords)
+        if (isRuleBased || !testIfForeign || unknownWords <= knownWords)
         {
             if (localUnknown is not null)
             {
                 foreach ((string word, int count) in localUnknown)
-                {
                     _unknownWordCounts![word] = _unknownWordCounts.GetValueOrDefault(word) + count;
-                }
             }
 
             return string.Concat(outTokens);
         }
 
-        // Looks foreign: return the original text unchanged. Note that sentence-boundary
-        // tracking is intentionally left as mutated by the loop above, matching Lytspel.
         return text;
     }
 
     /// <summary>
-    /// Checks whether a text fragment looks like it's written in a foreign language
-    /// (true iff a majority of its words are unknown to the dictionary).
+    /// Returns <c>true</c> if a majority of words in <paramref name="text"/> are
+    /// unknown to the current engine. Always returns <c>false</c> for rule-based engines.
     /// </summary>
     public bool TextLooksForeign(string text)
     {
-        List<string> tokens = TokenizeText(text);
-        int known = 0;
-        int unknown = 0;
+        if (_engine is not EnglishEngine) return false;
 
-        foreach (string token in tokens)
+        int known = 0, unknown = 0;
+
+        foreach (string token in TokenizeText(text))
         {
-            if (WordStartRegex.IsMatch(token))
-            {
-                string? conv = _dictionary.Lookup(token, _atSentStart);
-
-                if (conv is not null)
-                {
-                    known++;
-                }
-                else
-                {
-                    unknown++;
-                }
-            }
+            if (!WordStartRegex.IsMatch(token)) continue;
+            if (_engine.ConvertWord(token, _atSentStart) is not null) known++;
+            else unknown++;
         }
 
         return unknown > known;
     }
 
-    /// <summary>
-    /// Tokenizes a string, returning an array of words and punctuation. Words must start
-    /// and end with a letter and may contain internal apostrophes.
-    /// </summary>
+    /// <summary>Splits text into word and non-word tokens.</summary>
     public static List<string> TokenizeText(string? text)
     {
-        if (string.IsNullOrEmpty(text))
-        {
-            return new List<string>();
-        }
+        if (string.IsNullOrEmpty(text)) return [];
 
         var result = new List<string>(TokenRegex.Split(text));
 
-        if (result.Count > 0 && result[0].Length == 0)
-        {
-            result.RemoveAt(0);
-        }
-
-        if (result.Count > 0 && result[^1].Length == 0)
-        {
-            result.RemoveAt(result.Count - 1);
-        }
+        if (result.Count > 0 && result[0].Length == 0) result.RemoveAt(0);
+        if (result.Count > 0 && result[^1].Length == 0) result.RemoveAt(result.Count - 1);
 
         return result;
     }
 
-    /// <summary>
-    /// Tokenizes a string, returning a list of typed tokens. URL recognition is somewhat
-    /// rough and a <see cref="TokenType.Url"/> token may not always identify the exact
-    /// start and end points of a URL correctly, but it should be sufficient to distinguish
-    /// words within URLs (which should NOT be converted) from other words. The Url token
-    /// type is also used for email addresses.
-    /// </summary>
+    /// <summary>Splits text into typed tokens (Word, Punctuation, Url).</summary>
     public static List<(TokenType Type, string Text)> TypedTokenize(string text)
     {
         List<string> rawTokens = TokenizeText(text);
-        int rawTokenCount = rawTokens.Count;
+        int count = rawTokens.Count;
         var result = new List<(TokenType, string)>();
         int i = 0;
 
-        while (i < rawTokenCount)
+        while (i < count)
         {
             string token = rawTokens[i];
 
-            if (IsAlpha(token) && i + 4 < rawTokenCount)
+            if (IsAlpha(token) && i + 4 < count)
             {
-                string nextFirst = rawTokens[i + 1];
-                string nextSecond = rawTokens[i + 2];
-                string nextThird = rawTokens[i + 3];
-                string nextFourth = rawTokens[i + 4];
+                string p1 = rawTokens[i + 1], p2 = rawTokens[i + 2],
+                       p3 = rawTokens[i + 3], p4 = rawTokens[i + 4];
 
-                if (IsAlpha(nextSecond) && IsAlpha(nextFourth) &&
-                    UrlPunctuationRegex.IsMatch(nextFirst) && UrlPunctuationRegex.IsMatch(nextThird))
+                if (IsAlpha(p2) && IsAlpha(p4) &&
+                    UrlPunctuationRegex.IsMatch(p1) && UrlPunctuationRegex.IsMatch(p3))
                 {
-                    int extraTokenCount = 4;
-                    bool looksGood = true;
-                    int periodCount = (nextFirst.Contains('.') ? 1 : 0) + (nextThird.Contains('.') ? 1 : 0);
-                    bool slashOrAtSeen = nextFirst.Contains('/') || nextFirst.Contains('@') ||
-                                         nextThird.Contains('/') || nextThird.Contains('@');
+                    int extra = 4;
+                    bool ok = true;
+                    int dots = (p1.Contains('.') ? 1 : 0) + (p3.Contains('.') ? 1 : 0);
+                    bool slashAt = p1.Contains('/') || p1.Contains('@') ||
+                                   p3.Contains('/') || p3.Contains('@');
 
-                    while (looksGood)
+                    while (ok)
                     {
-                        if (i + extraTokenCount + 2 < rawTokenCount)
+                        if (i + extra + 2 < count)
                         {
-                            string nextXth = rawTokens[i + extraTokenCount + 1];
-                            string nextYth = rawTokens[i + extraTokenCount + 2];
+                            string nx = rawTokens[i + extra + 1], ny = rawTokens[i + extra + 2];
 
-                            if (IsAlpha(nextYth) && UrlPunctuationRegex.IsMatch(nextXth))
+                            if (IsAlpha(ny) && UrlPunctuationRegex.IsMatch(nx))
                             {
-                                extraTokenCount += 2;
-                                periodCount += nextXth.Contains('.') ? 1 : 0;
-
-                                if (!slashOrAtSeen)
-                                {
-                                    slashOrAtSeen = nextXth.Contains('/') || nextXth.Contains('@');
-                                }
+                                extra += 2;
+                                dots += nx.Contains('.') ? 1 : 0;
+                                if (!slashAt) slashAt = nx.Contains('/') || nx.Contains('@');
                             }
-                            else
-                            {
-                                looksGood = false;
-                            }
+                            else ok = false;
                         }
-                        else
-                        {
-                            looksGood = false;
-                        }
+                        else ok = false;
                     }
 
-                    // A valid URL (or email) must contain at least two '.' (between
-                    // alphabetic elements), or '.' as well as '/' or '@'.
-                    if (periodCount >= 2 || (periodCount > 0 && slashOrAtSeen))
+                    if (dots >= 2 || (dots > 0 && slashAt))
                     {
-                        int nextI = i + extraTokenCount + 1;
-                        string urlText = string.Concat(rawTokens.GetRange(i, nextI - i));
-                        result.Add((TokenType.Url, urlText));
+                        int nextI = i + extra + 1;
+                        result.Add((TokenType.Url, string.Concat(rawTokens.GetRange(i, nextI - i))));
                         i = nextI;
                         continue;
                     }
@@ -325,56 +263,27 @@ public sealed class PhoneticConverter
         return result;
     }
 
-    /// <summary>
-    /// Uses simple heuristics to determine whether a token seems to end a sentence:
-    /// it ends in a dot, question, or exclamation mark (optionally followed by a quote
-    /// mark); or a colon followed by an opening quote mark; or '&gt;' (a quoted-text
-    /// marker), optionally followed by an opening quote mark. Whitespace is ignored.
-    /// </summary>
+    /// <summary>Returns <c>true</c> if <paramref name="token"/> appears to end a sentence.</summary>
     public static bool EndsSentence(string? token) =>
         !string.IsNullOrEmpty(token) && EndsSentenceHeuristicRegex.IsMatch(token);
 
     private static bool IsAlpha(string s)
     {
-        if (s.Length == 0)
-        {
-            return false;
-        }
-
-        foreach (char c in s)
-        {
-            if (!char.IsLetter(c))
-            {
-                return false;
-            }
-        }
-
+        if (s.Length == 0) return false;
+        foreach (char c in s) if (!char.IsLetter(c)) return false;
         return true;
     }
 
     private void UpdateAtSentStart(string token)
     {
-        bool localValue = _atSentStart;
-
-        if (localValue && ContainsDigit(token))
-        {
-            // Token contains digits, hence it is considered the first token of a new sentence.
-            localValue = false;
-        }
-
-        _atSentStart = localValue || EndsSentence(token);
+        bool v = _atSentStart;
+        if (v && ContainsDigit(token)) v = false;
+        _atSentStart = v || EndsSentence(token);
     }
 
     private static bool ContainsDigit(string token)
     {
-        foreach (char c in token)
-        {
-            if (char.IsDigit(c))
-            {
-                return true;
-            }
-        }
-
+        foreach (char c in token) if (char.IsDigit(c)) return true;
         return false;
     }
 }
